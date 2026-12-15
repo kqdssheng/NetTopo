@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="./vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>网络拓扑配置系统 V2.1（离线副本）</title>
+    <script>
+      (function () {
+        var base = '';
+        try {
+          base = new URL('.', window.location.href).href.replace(/\/$/, '');
+        } catch (_) {}
+
+        var offlineUser = {
+          id: 1,
+          username: 'offline',
+          email: 'offline@localhost',
+          is_admin: true,
+          role: 'admin'
+        };
+        var offlineProject = {
+          id: 'offline-demo',
+          name: '离线示例项目',
+          updatedAt: new Date().toISOString(),
+          data: {
+            uuid: 'offline-demo',
+            name: '离线示例项目',
+            description: '可离线查看、编辑并导入导出项目 JSON',
+            version: '1.0.0',
+            canvas: { width: 2400, height: 1600, zoom: 1, gridSize: 20, showGrid: true, showDeviceName: true, showVendorBadge: true, showTypeBadge: true },
+            devices: [],
+            connections: [],
+            annotations: []
+          }
+        };
+        var offlineResponses = {
+          '/auth/status': { auth_enabled: false },
+          '/auth/me': { status: 'disabled', user: offlineUser },
+          '/auth/register-quota': { allowed: false, remaining: 0, reason: '离线副本不提供在线注册' },
+          '/license/status': {
+            is_activated: true,
+            license_type: 'offline',
+            license_expired: false,
+            expire_at: '',
+            product_name: '网络拓扑配置系统（离线副本）'
+          },
+          '/projects': { items: [] }
+        };
+
+        function isApiUrl(url) {
+          var s = String(url || '');
+          return s.indexOf('/api/v1/') >= 0 || s.indexOf('api/v1/') >= 0;
+        }
+
+        function normalizedPath(url) {
+          var s = String(url || '').split('?')[0];
+          var i = s.indexOf('/api/v1');
+          if (i < 0) i = s.indexOf('api/v1');
+          if (i >= 0) s = s.slice(i);
+          s = s.replace(/^\/?api\/v1/, '');
+          if (s.indexOf('file:') === 0) {
+            var f = s.indexOf('/api/v1');
+            if (f < 0) f = s.indexOf('api/v1');
+            if (f >= 0) s = s.slice(f).replace(/^\/?api\/v1/, '');
+          }
+          return s.length > 1 && s.charAt(s.length - 1) === '/' ? s.slice(0, -1) : s;
+        }
+
+        function response(url, method) {
+
+          var p = normalizedPath(url);
+          var upper = String(method || 'GET').toUpperCase();
+          if (p === '/auth/status' || p === '/license/status' || p === '/auth/register-quota') {
+            return { status: 200, body: offlineResponses[p] };
+          }
+          if (p === '/auth/me') {
+            return { status: 200, body: offlineResponses['/auth/me'] };
+          }
+          if (p === '/auth/login' && upper === 'POST') {
+            return { status: 200, body: { access_token: 'offline', token_type: 'bearer', user: offlineUser } };
+          }
+          if (p === '/auth/register' && upper === 'POST') {
+            return { status: 200, body: { access_token: 'offline', token_type: 'bearer', user: offlineUser } };
+          }
+          if (p === '/auth/logout' && upper === 'POST') {
+            return { status: 200, body: { ok: true } };
+          }
+          if (p === '/license/activate' && upper === 'POST') {
+            return { status: 200, body: { success: true, message: '离线副本已处于可用状态' } };
+          }
+          if (p === '/license/import' && upper === 'POST') {
+            return { status: 200, body: { success: true, message: '离线副本无需导入授权' } };
+          }
+          if (/\/users(?:\/|$)/.test(p)) {
+            return { status: 200, body: { items: [offlineUser], total: 1 } };
+          }
+          if (p === '/projects' && upper === 'GET') {
+            return { status: 200, body: offlineResponses['/projects'] };
+          }
+          if (p === '/projects' && upper === 'POST') {
+            return { status: 200, body: offlineProject };
+          }
+          if (/^\/projects\/[^/]+\/versions/.test(p)) {
+            return { status: 200, body: { items: [] } };
+          }
+          if (/^\/projects\/[^/]+$/.test(p)) {
+            return { status: 200, body: offlineProject };
+          }
+          return { status: 200, body: { ok: true, items: [], data: null } };
+        }
+
+        function installApiShim() {
+          var nativeFetch = window.fetch ? window.fetch.bind(window) : null;
+          window.fetch = function (input, init) {
+            try {
+              var raw = typeof input === 'string' ? input : input && input.url;
+              if (raw && isApiUrl(raw)) {
+
+                var r = response(raw, (init && init.method) || (input && input.method) || 'GET');
+                return Promise.resolve(new Response(JSON.stringify(r.body), {
+                  status: r.status,
+                  headers: { 'Content-Type': 'application/json' }
+                }));
+              }
+            } catch (_) {}
+            return nativeFetch ? nativeFetch(input, init) : Promise.reject(new Error('fetch unavailable'));
+          };
+
+          var nativeOpen = XMLHttpRequest.prototype.open;
+          var nativeSend = XMLHttpRequest.prototype.send;
+          XMLHttpRequest.prototype.open = function (method, url) {
+            this.__offlineUrl = url;
+            this.__offlineMethod = method;
+            try {
+              if (url && isApiUrl(url)) {
+
+                var r = response(url, method);
+                this.__offlineResult = r;
+                Object.defineProperty(this, 'status', { configurable: true, get: function () { return r.status; } });
+                Object.defineProperty(this, 'statusText', { configurable: true, get: function () { return 'OK'; } });
+                Object.defineProperty(this, 'responseText', { configurable: true, get: function () { return JSON.stringify(r.body); } });
+                Object.defineProperty(this, 'response', { configurable: true, get: function () { return r.body; } });
+                return;
+              }
+            } catch (_) {}
+            return nativeOpen.apply(this, arguments);
+          };
+          XMLHttpRequest.prototype.send = function () {
+            if (this.__offlineResult) {
+              var r = this.__offlineResult;
+              var self = this;
+              setTimeout(function () {
+                if (self.onreadystatechange) {
+                  self.readyState = 4;
+                  self.onreadystatechange();
+                }
+                self.dispatchEvent(new Event('load'));
+                self.dispatchEvent(new Event('loadend'));
+              }, 0);
+              return;
+            }
+            return nativeSend.apply(this, arguments);
+          };
+        }
+
+        function installRouterShim() {
+          var hashTarget = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+          var wanted = hashTarget ? '#/' + hashTarget : '#/projects';
+          var path = window.location.pathname;
+          var basePath = base ? new URL(base).pathname.replace(/\/$/, '') : '';
+          var atIndex = path === basePath + '/index.html';
+          if (!atIndex) {
+            var dest = base + '/index.html' + wanted;
+            if (window.location.href !== dest) window.location.replace(dest);
+            return false;
+          }
+          if (window.location.hash !== wanted) window.location.hash = wanted;
+          var nativeReplace = window.location.replace.bind(window.location);
+          window.location.replace = function (url) {
+            var s = String(url);
+            if (s.charAt(0) === '/') return nativeReplace(base + '/index.html#' + s.replace(/^\//, ''));
+            return nativeReplace(url);
+          };
+          var nativeHref = Object.getOwnPropertyDescriptor(Location.prototype, 'href');
+          try {
+            Object.defineProperty(window.location, 'href', {
+              configurable: true,
+              get: function () { return nativeHref.get.call(window.location); },
+              set: function (value) {
+                var s = String(value);
+                if (s.charAt(0) === '/') nativeHref.set.call(window.location, base + '/index.html#' + s.replace(/^\//, ''));
+                else nativeHref.set.call(window.location, s);
+              }
+            });
+          } catch (_) {}
+          return true;
+        }
+
+        self.MonacoEnvironment = (function () {
+          return {
+            globalAPI: false,
+            getWorkerUrl: function (moduleId, label) {
+              var paths = {
+                editorWorkerService: 'monacoeditorwork/editor.worker.bundle.js',
+                css: 'monacoeditorwork/css.worker.bundle.js',
+                html: 'monacoeditorwork/html.worker.bundle.js',
+                json: 'monacoeditorwork/json.worker.bundle.js',
+                typescript: 'monacoeditorwork/ts.worker.bundle.js',
+                javascript: 'monacoeditorwork/ts.worker.bundle.js',
+                less: 'monacoeditorwork/css.worker.bundle.js',
+                scss: 'monacoeditorwork/css.worker.bundle.js',
+                handlebars: 'monacoeditorwork/html.worker.bundle.js',
+                razor: 'monacoeditorwork/html.worker.bundle.js'
+              };
+              return base + '/' + (paths[label] || paths.editorWorkerService);
+            }
+          };
+        })();
+        window.__NETOPS_OFFLINE_BASE__ = base;
+        installApiShim();
+        window.__NETOPS_ROUTER_READY__ = installRouterShim();
+      })();
+    </script>
+    <script src="./offline-generator.js"></script>
+    <script type="module" crossorigin src="./assets/index-05IoCEPg.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-B1Uh6qsP.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+  </body>
+</html>
